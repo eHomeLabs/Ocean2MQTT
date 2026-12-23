@@ -199,6 +199,11 @@ async def test_declare_actuator_with_known_sender(app: Ocean2MQTT) -> None:  # n
                                               "sender": f"0x{base + 5:08X}"})
     assert device["actuator"] and app.store.devices["05112233"]["sender_offset"] == 5
     await asyncio.sleep(0.1)
+    def confirm(tg):
+        if tg.payload == bytes.fromhex("01 00 64"):
+            app.dongle.inject(0xD2, bytes.fromhex("04 00 64"), RELAY)
+
+    app.dongle.on_send = confirm
     # Les commandes partent avec cette adresse
     await app.request("device/set", {"id": "05112233", "payload": {"state_l1": "ON"}})
     await asyncio.sleep(0.05)
