@@ -15,6 +15,10 @@ from .product import Product
 
 _LOGGER = logging.getLogger(__name__)
 
+OUTPUT_REPORT_DELAY = 0.3
+OUTPUT_QUERY_TIMEOUT = 1.0
+OUTPUT_ATTEMPTS = 3
+
 PILOT_WIRE_MODES = [
     "off",
     "comfort",
@@ -117,6 +121,7 @@ class Device:
         # auto (dérivé du secret de l'installation), custom (saisi / QR), random
         # (versions < b8), none (pas de code : fenêtre après mise sous tension)
         self.recom_mode: str | None = None
+        self._output_reports: dict[str, asyncio.Event] = {}
         self._code_lock = asyncio.Lock()
         self.on_code_change: Callable[[Device], Awaitable[None]] | None = None
         for ch in range(product.channels):
@@ -138,6 +143,9 @@ class Device:
         self._unsub = self.gateway.subscribe(self.device_id, self._on_telegram)
 
     def stop(self) -> None:
+        for event in self._output_reports.values():
+            event.set()
+        self._output_reports.clear()
         if self._unsub:
             self._unsub()
             self._unsub = None
@@ -194,6 +202,9 @@ class Device:
         keys: set[str] = {"rssi"}
         if changes:
             self.state.update(changes)
+            for key, event in self._output_reports.items():
+                if key in changes:
+                    event.set()
             keys |= set(changes)
             if self.product.eep == "A5-20-01":
                 self._answer_valve()
@@ -283,9 +294,46 @@ class Device:
         self.notify({"setpoint"})
 
     async def set_output(self, channel: int, on: bool) -> None:
-        await self._send(eep.d201_set_output(channel, on))
-        self.state[f"output_{channel}"] = on
-        self.notify({f"output_{channel}"})
+        """Seul un nouveau rapport radio du canal confirme la commande."""
+        key = f"output_{channel}"
+        if previous := self._output_reports.get(key):
+            previous.set()  # Un nouvel ordre remplace les relances du précédent.
+        report = self._output_reports[key] = asyncio.Event()
+
+        async def confirmed(timeout: float) -> bool:
+            if not report.is_set():
+                try:
+                    await asyncio.wait_for(report.wait(), timeout)
+                except TimeoutError:
+                    pass
+            if self._output_reports.get(key) is not report:
+                raise GatewayError(f"{self.title} : commande interrompue (canal {channel + 1})")
+            return report.is_set() and self.state.get(key) is on
+
+        # Ne pas réarmer une minuterie ni contrarier une extinction différée.
+        timed = self.settings.get(f"auto_off_{channel}") or self.settings.get(f"delay_off_{channel}")
+        attempts = 1 if timed else OUTPUT_ATTEMPTS
+        query = (
+            eep.d201_status_query(channel) if self.product.channels > 1
+            else eep.d201_status_query()
+        )
+        try:
+            for _ in range(attempts):
+                report.clear()
+                await self._send(eep.d201_set_output(channel, on))
+                if await confirmed(OUTPUT_REPORT_DELAY):
+                    return
+                report.clear()
+                await self._send(query)
+                if await confirmed(OUTPUT_QUERY_TIMEOUT):
+                    return
+            raise GatewayError(
+                f"{self.title} : état {'ON' if on else 'OFF'} non confirmé "
+                f"(canal {channel + 1}, envois : {attempts})"
+            )
+        finally:
+            if self._output_reports.get(key) is report:
+                del self._output_reports[key]
 
     async def set_pilot_wire(self, mode: str) -> None:
         await self._send(eep.d201_pilot_wire_set(PILOT_WIRE_MODES.index(mode)))
