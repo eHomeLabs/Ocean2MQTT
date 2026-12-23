@@ -436,6 +436,11 @@ async def test_avidsen_range_pairing_and_state(app, ref, rorg, teach, frame, exp
         assert state["power"] == 1234.0
         assert state["energy"] == 15.5
         assert {"power", "energy"} <= {x.key for x in exposes(device.product)}
+    def respond_to_output(frame):
+        if frame.rorg == 0xD2 and frame.payload[:1] == b"\x01":
+            app.dongle.inject(0xD2, b"\x04" + frame.payload[1:], sender)
+
+    app.dongle.on_send = respond_to_output
     if ref == "600105":
         await app.request("device/set", {"id": device.id_str, "payload": {"state": "OFF"}})
         assert app.dongle.sent[-1].payload == bytes.fromhex("01 00 00")
