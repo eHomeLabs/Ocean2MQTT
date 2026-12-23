@@ -23,6 +23,11 @@ async def test_actuator_settings(app: Ocean2MQTT, tmp_path) -> None:  # noqa: F8
     assert keys[:2] == ["led", "local_control"]
     assert {"power_on_state", "switch_type", "auto_off_l1", "auto_off_l2", "delay_off_l2",
             "repeater"} <= set(keys)
+    def confirm(tg):
+        if tg.payload == bytes.fromhex("01 00 64"):
+            app.dongle.inject(0xD2, bytes.fromhex("04 00 64"), RELAY2)
+
+    app.dongle.on_send = confirm
     # Réglage par MQTT /set, mélangé à une commande
     before = len(app.dongle.sent)
     await app.request("device/set", {"id": data["id"], "payload": {"led": "OFF",
